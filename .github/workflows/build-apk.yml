@@ -46,7 +46,14 @@ jobs:
           test -n "$KEYSTORE_PASSWORD"
           test -n "$KEY_ALIAS"
           test -n "$KEY_PASSWORD"
+
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > android/mte-nexus-release.jks
+
+          keytool -list \
+            -keystore android/mte-nexus-release.jks \
+            -storepass "$KEYSTORE_PASSWORD" \
+            -alias "$KEY_ALIAS"
+
           cat > android/key.properties <<EOF
           storePassword=$KEYSTORE_PASSWORD
           keyPassword=$KEY_PASSWORD
@@ -64,6 +71,7 @@ jobs:
           p = Path("android/app/src/main/AndroidManifest.xml")
           s = p.read_text(encoding="utf-8")
           ns = "http://schemas.android.com/apk/res/android"
+
           ET.register_namespace("android", ns)
           root = ET.fromstring(s)
 
@@ -85,8 +93,9 @@ jobs:
               + ET.tostring(root, encoding="unicode"),
               encoding="utf-8"
           )
+
           ET.parse(p)
-          print("AndroidManifest.xml is valid.")
+          print("Manifest configured successfully.")
           PY
 
       - name: Configure release signing
@@ -100,27 +109,40 @@ jobs:
 
           if groovy.exists():
               p = groovy
-              is_kotlin = False
+              block = '''
+          def keystoreProperties = new Properties()
+          def keystorePropertiesFile = rootProject.file("key.properties")
+          keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+
+          android {
+              signingConfigs {
+                  release {
+                      keyAlias keystoreProperties['keyAlias']
+                      keyPassword keystoreProperties['keyPassword']
+                      storeFile rootProject.file(keystoreProperties['storeFile'])
+                      storePassword keystoreProperties['storePassword']
+                  }
+              }
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                  }
+              }
+          }
+          '''
           elif kotlin.exists():
               p = kotlin
-              is_kotlin = True
-          else:
-              raise SystemExit("Gradle app file not found")
-
-          s = p.read_text(encoding="utf-8")
-
-          if is_kotlin:
               block = '''
-          val keystoreProperties = java.util.Properties()
+          val keystoreProperties = Properties()
           val keystorePropertiesFile = rootProject.file("key.properties")
-          keystoreProperties.load(java.io.FileInputStream(keystorePropertiesFile))
+          keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 
           android {
               signingConfigs {
                   create("release") {
                       keyAlias = keystoreProperties["keyAlias"] as String
                       keyPassword = keystoreProperties["keyPassword"] as String
-                      storeFile = file(keystoreProperties["storeFile"] as String)
+                      storeFile = rootProject.file(keystoreProperties["storeFile"] as String)
                       storePassword = keystoreProperties["storePassword"] as String
                   }
               }
@@ -132,31 +154,12 @@ jobs:
           }
           '''
           else:
-              block = '''
-          def keystoreProperties = new Properties()
-          def keystorePropertiesFile = rootProject.file("key.properties")
-          keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+              raise SystemExit("Gradle file not found")
 
-          android {
-              signingConfigs {
-                  release {
-                      keyAlias keystoreProperties['keyAlias']
-                      keyPassword keystoreProperties['keyPassword']
-                      storeFile file(keystoreProperties['storeFile'])
-                      storePassword keystoreProperties['storePassword']
-                  }
-              }
-              buildTypes {
-                  release {
-                      signingConfig signingConfigs.release
-                  }
-              }
-          }
-          '''
-
+          s = p.read_text(encoding="utf-8")
           s += "\n" + block
           p.write_text(s, encoding="utf-8")
-          print(f"Signing configured in {p}")
+          print("Release signing configured.")
           PY
 
       - name: Install dependencies
@@ -176,7 +179,9 @@ jobs:
         run: |
           APK=build/app/outputs/flutter-apk/app-release.apk
           test -f "$APK"
-          $ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)/apksigner verify --verbose "$APK"
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" verify --verbose "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
