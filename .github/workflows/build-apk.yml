@@ -1,0 +1,64 @@
+
+name: Build MTE NEXUS APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract project ZIP
+        run: |
+          unzip -q MTE_NEXUS_Android_Project.zip -d source
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Create Android project
+        working-directory: source/mte_nexus_android
+        run: flutter create --platforms=android --org com.mtenexus --project-name mte_nexus .
+
+      - name: Configure Android
+        working-directory: source/mte_nexus_android
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('android/app/src/main/AndroidManifest.xml')
+          s = p.read_text()
+          permission = '<uses-permission android:name="android.permission.INTERNET" />'
+          if permission not in s:
+              s = s.replace('<manifest', '<manifest\n    ' + permission, 1)
+          s = s.replace('android:label="mte_nexus"', 'android:label="MTE NEXUS"')
+          p.write_text(s)
+          PY
+
+      - name: Install dependencies
+        working-directory: source/mte_nexus_android
+        run: flutter pub get
+
+      - name: Generate app icon
+        working-directory: source/mte_nexus_android
+        run: dart run flutter_launcher_icons
+
+      - name: Build APK
+        working-directory: source/mte_nexus_android
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MTE-NEXUS-APK
+          path: source/mte_nexus_android/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
