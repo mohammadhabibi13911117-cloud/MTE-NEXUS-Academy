@@ -18,8 +18,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Extract project ZIP
-        run: |
-          unzip -q MTE_NEXUS_Android_Project.zip -d source
+        run: unzip -q MTE_NEXUS_Android_Project.zip -d source
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -35,32 +34,49 @@ jobs:
             --org com.mtenexus \
             --project-name mte_nexus .
 
+      - name: Restore release keystore
+        working-directory: source/mte_nexus_android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          test -n "$KEYSTORE_BASE64"
+          test -n "$KEYSTORE_PASSWORD"
+          test -n "$KEY_ALIAS"
+          test -n "$KEY_PASSWORD"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > android/mte-nexus-release.jks
+          cat > android/key.properties <<EOF
+          storePassword=$KEYSTORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=mte-nexus-release.jks
+          EOF
+
       - name: Configure Android Manifest
         working-directory: source/mte_nexus_android
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import re
           import xml.etree.ElementTree as ET
 
           p = Path("android/app/src/main/AndroidManifest.xml")
           s = p.read_text(encoding="utf-8")
-
-          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+          ns = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", ns)
           root = ET.fromstring(s)
 
-          android = "{http://schemas.android.com/apk/res/android}"
           permission = "android.permission.INTERNET"
-
           exists = any(
               item.tag == "uses-permission"
-              and item.get(android + "name") == permission
+              and item.get(f"{{{ns}}}name") == permission
               for item in root
           )
 
           if not exists:
               element = ET.Element("uses-permission")
-              element.set(android + "name", permission)
+              element.set(f"{{{ns}}}name", permission)
               root.insert(0, element)
 
           ET.indent(root, space="    ")
@@ -69,9 +85,78 @@ jobs:
               + ET.tostring(root, encoding="unicode"),
               encoding="utf-8"
           )
-
           ET.parse(p)
           print("AndroidManifest.xml is valid.")
+          PY
+
+      - name: Configure release signing
+        working-directory: source/mte_nexus_android
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          groovy = Path("android/app/build.gradle")
+          kotlin = Path("android/app/build.gradle.kts")
+
+          if groovy.exists():
+              p = groovy
+              is_kotlin = False
+          elif kotlin.exists():
+              p = kotlin
+              is_kotlin = True
+          else:
+              raise SystemExit("Gradle app file not found")
+
+          s = p.read_text(encoding="utf-8")
+
+          if is_kotlin:
+              block = '''
+          val keystoreProperties = java.util.Properties()
+          val keystorePropertiesFile = rootProject.file("key.properties")
+          keystoreProperties.load(java.io.FileInputStream(keystorePropertiesFile))
+
+          android {
+              signingConfigs {
+                  create("release") {
+                      keyAlias = keystoreProperties["keyAlias"] as String
+                      keyPassword = keystoreProperties["keyPassword"] as String
+                      storeFile = file(keystoreProperties["storeFile"] as String)
+                      storePassword = keystoreProperties["storePassword"] as String
+                  }
+              }
+              buildTypes {
+                  getByName("release") {
+                      signingConfig = signingConfigs.getByName("release")
+                  }
+              }
+          }
+          '''
+          else:
+              block = '''
+          def keystoreProperties = new Properties()
+          def keystorePropertiesFile = rootProject.file("key.properties")
+          keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+
+          android {
+              signingConfigs {
+                  release {
+                      keyAlias keystoreProperties['keyAlias']
+                      keyPassword keystoreProperties['keyPassword']
+                      storeFile file(keystoreProperties['storeFile'])
+                      storePassword keystoreProperties['storePassword']
+                  }
+              }
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                  }
+              }
+          }
+          '''
+
+          s += "\n" + block
+          p.write_text(s, encoding="utf-8")
+          print(f"Signing configured in {p}")
           PY
 
       - name: Install dependencies
@@ -82,13 +167,20 @@ jobs:
         working-directory: source/mte_nexus_android
         run: dart run flutter_launcher_icons
 
-      - name: Build APK
+      - name: Build signed APK
         working-directory: source/mte_nexus_android
         run: flutter build apk --release
+
+      - name: Verify APK signature
+        working-directory: source/mte_nexus_android
+        run: |
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          test -f "$APK"
+          $ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)/apksigner verify --verbose "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MTE-NEXUS-APK
+          name: MTE-NEXUS-RELEASE-APK
           path: source/mte_nexus_android/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
