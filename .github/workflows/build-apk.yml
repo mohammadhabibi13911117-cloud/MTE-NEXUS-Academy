@@ -1,0 +1,94 @@
+
+name: Build MTE NEXUS APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract project ZIP
+        run: |
+          unzip -q MTE_NEXUS_Android_Project.zip -d source
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Create Android project
+        working-directory: source/mte_nexus_android
+        run: |
+          flutter create \
+            --platforms=android \
+            --org com.mtenexus \
+            --project-name mte_nexus .
+
+      - name: Configure Android Manifest
+        working-directory: source/mte_nexus_android
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import xml.etree.ElementTree as ET
+
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          s = p.read_text(encoding="utf-8")
+
+          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+          root = ET.fromstring(s)
+
+          android = "{http://schemas.android.com/apk/res/android}"
+          permission = "android.permission.INTERNET"
+
+          exists = any(
+              item.tag == "uses-permission"
+              and item.get(android + "name") == permission
+              for item in root
+          )
+
+          if not exists:
+              element = ET.Element("uses-permission")
+              element.set(android + "name", permission)
+              root.insert(0, element)
+
+          ET.indent(root, space="    ")
+          p.write_text(
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              + ET.tostring(root, encoding="unicode"),
+              encoding="utf-8"
+          )
+
+          ET.parse(p)
+          print("AndroidManifest.xml is valid.")
+          PY
+
+      - name: Install dependencies
+        working-directory: source/mte_nexus_android
+        run: flutter pub get
+
+      - name: Generate app icon
+        working-directory: source/mte_nexus_android
+        run: dart run flutter_launcher_icons
+
+      - name: Build APK
+        working-directory: source/mte_nexus_android
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MTE-NEXUS-APK
+          path: source/mte_nexus_android/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
